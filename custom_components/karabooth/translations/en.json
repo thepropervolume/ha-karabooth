@@ -45,11 +45,11 @@
           "device_id": "Bridge device ID",
           "endpoint": "Singer Screen bridge URL (optional)",
           "token": "Singer Screen bridge token (optional)",
-          "control_key": "Live Queue control key (optional)",
+          "control_key": "MQTT control key (optional)",
           "remove_control_key": "Remove the saved control key"
         },
         "data_description": {
-          "control_key": "Copy this key from KaraBooth's Home Assistant settings to enable Live Queue controls. Leave blank to keep any saved key."
+          "control_key": "Copy this key from KaraBooth's Home Assistant settings to enable the controls allowed by KaraBooth. Leave blank to keep any saved key."
         }
       },
       "mqtt_setup": {
@@ -63,10 +63,10 @@
         "title": "Connect to the KaraBooth bridge found over MQTT",
         "description": "Home Assistant found {name} on your MQTT broker. Confirm to add it.",
         "data": {
-          "control_key": "Live Queue control key (optional)"
+          "control_key": "MQTT control key (optional)"
         },
         "data_description": {
-          "control_key": "Copy this key from KaraBooth's Home Assistant settings for Live Queue control, or leave blank to monitor status only."
+          "control_key": "Copy this key from KaraBooth's Home Assistant settings for playback and Live Queue controls, or leave blank to monitor status only."
         }
       }
     },
@@ -99,7 +99,7 @@
         "description": "Home Assistant dashboards and automations can use the song title and artist when this is enabled.",
         "data": {
           "show_media_details": "Show song title and artist on the media player",
-          "control_key": "Live Queue control key",
+          "control_key": "MQTT control key",
           "remove_control_key": "Remove the saved control key"
         },
         "data_description": {
@@ -153,7 +153,8 @@
       "singer": {"name": "Singer"}
     },
     "switch": {
-      "live_queue": {"name": "Live Queue"}
+      "live_queue": {"name": "Live Queue"},
+      "bumper_music": {"name": "Bumper Music"}
     },
     "text": {
       "room_code": {"name": "Room code for next start"},
@@ -161,6 +162,8 @@
     }
   },
   "exceptions": {
+    "bumper_control_unavailable": {"message": "Bumper Music control is unavailable. Check that KaraBooth is running, a bumper track is selected, and Bumper Music control is enabled in KaraBooth's Home Assistant settings."},
+    "bumper_action_failed": {"message": "KaraBooth could not change Bumper Music playback. Try again between songs."},
     "invalid_token": {"message": "The KaraBooth bridge rejected its token."},
     "update_failed": {"message": "Could not refresh the KaraBooth bridge."},
     "bridge_identity_changed": {"message": "The bridge identity changed. Check the URL or restore the bridge's previous device ID."},
