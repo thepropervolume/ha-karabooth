@@ -15,6 +15,8 @@ type RoomState = Literal[
     "stopped", "starting", "online", "reconnecting", "stopping", "failed"
 ]
 type RoomAction = Literal["start", "stop"]
+type BumperAction = Literal["on", "off"]
+type BumperState = Literal["stopped", "starting", "playing"]
 
 _TIMEOUT = ClientTimeout(total=13, connect=4)
 _JSON_LIMIT = 64 * 1024
@@ -98,6 +100,15 @@ class KaraBoothPlayback:
 
 
 @dataclass(frozen=True, slots=True)
+class KaraBoothBumper:
+    """Live bumper playback as reported by the desktop."""
+
+    state: BumperState
+    available: bool
+    can_start: bool
+
+
+@dataclass(frozen=True, slots=True)
 class KaraBoothStatus:
     """A snapshot shared by all KaraBooth entities."""
 
@@ -110,6 +121,7 @@ class KaraBoothStatus:
     screen_configured: bool
     device_name: str | None = None
     control_key_required: bool = False
+    bumper: KaraBoothBumper | None = None
 
 
 class KaraBoothTransport(Protocol):
@@ -120,6 +132,9 @@ class KaraBoothTransport(Protocol):
 
     async def async_set_room(self, action: RoomAction, slug: str | None = None) -> None:
         """Request Live Queue start or stop."""
+
+    async def async_set_bumper(self, action: BumperAction) -> None:
+        """Request explicit bumper playback on or off."""
 
     async def async_get_screen(self) -> bytes | None:
         """Return a Singer Screen image when set up."""
@@ -270,7 +285,8 @@ def parse_status(value: object) -> KaraBoothStatus:
     room = status.get("room")
     queue = status.get("queue")
     playback = status.get("playback")
-    if not host_online and any(item is not None for item in (room, queue, playback)):
+    bumper = status.get("bumper")
+    if not host_online and any(item is not None for item in (room, queue, playback, bumper)):
         raise KaraBoothProtocolError("An offline bridge returned stale show data")
     queue_state = None
     if queue is not None:
@@ -292,6 +308,17 @@ def parse_status(value: object) -> KaraBoothStatus:
             _optional_text(playback.get("artist")),
             _optional_text(playback.get("singer")),
         )
+    bumper_state = None
+    if bumper is not None:
+        bumper = _object(bumper, "state", "available", "can_start")
+        state = bumper.get("state")
+        if state not in ("stopped", "starting", "playing"):
+            raise KaraBoothProtocolError("Unknown bumper state from the bridge")
+        bumper_state = KaraBoothBumper(
+            cast("BumperState", state),
+            _boolean(bumper.get("available")),
+            _boolean(bumper.get("can_start")),
+        )
     return KaraBoothStatus(
         device_id,
         _optional_text(status.get("kara_booth_version"), 80),
@@ -302,6 +329,7 @@ def parse_status(value: object) -> KaraBoothStatus:
         _boolean(status.get("screen_configured")),
         _parse_device_name(status.get("deviceName")),
         _boolean(status.get("control_key_required", False)),
+        bumper_state,
     )
 
 
@@ -409,6 +437,10 @@ class KaraBoothClient:
             raise KaraBoothProtocolError(
                 "The bridge did not accept the Live Queue action"
             )
+
+    async def async_set_bumper(self, action: BumperAction) -> None:
+        """Bumper playback requires the native MQTT transport."""
+        raise KaraBoothActionError("Bumper Music requires native MQTT")
 
     async def async_get_screen(self) -> bytes | None:
         """Read the optional singer-screen JPEG."""
