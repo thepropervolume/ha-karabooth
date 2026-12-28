@@ -11,6 +11,6 @@
   "issue_tracker": "https://github.com/thepropervolume/ha-karabooth/issues",
   "mqtt": ["karabooth/v1/+/availability"],
   "requirements": ["qrcode==8.2", "pypng==0.20220715.0"],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "zeroconf": ["_karabooth._tcp.local."]
 }
