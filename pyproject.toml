@@ -1,6 +1,6 @@
 [project]
 name = "hass-karabooth"
-version = "0.2.0"
+version = "0.3.0"
 description = "Home Assistant integration for KaraBooth"
 requires-python = ">=3.14.2"
 license = "MPL-2.0"
@@ -10,6 +10,8 @@ test = [
     "aiohasupervisor==0.8.1",
     # Camera platform imports the stream component. Match Core's test-time dependencies.
     "av==19.0.0",
+    # Match Core's 2026.11.3 Bluetooth manifest. Its pytest fixture uses recover_adapter.
+    "habluetooth==7.1.2",
     "homeassistant==2026.11.3",
     "numpy==2.3.2",
     "paho-mqtt==2.1.0",
