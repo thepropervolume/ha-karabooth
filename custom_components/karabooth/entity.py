@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import KaraBoothError, valid_room_code
 from .const import CONF_ROOM_CODE, DOMAIN
+from .entity_descriptor import LEGACY_ENTITY_IDS
 
 if TYPE_CHECKING:
     from . import KaraBoothConfigEntry
@@ -54,6 +56,39 @@ class KaraBoothEntity(CoordinatorEntity["KaraBoothCoordinator"]):
         self._device_id = self.coordinator.data.device_id
         self._attr_translation_key = key
         self._attr_unique_id = f"{self._device_id}_{key}"
+        self._legacy_key = key if key in LEGACY_ENTITY_IDS else None
+        self._legacy_name: str | None = None
+        self._update_legacy_name()
+
+    @property
+    def entity_configured(self) -> bool:
+        """The optional capability map controls legacy entities on newer hosts."""
+        configured = self.coordinator.data.legacy_entities
+        return self._legacy_key is None or configured is None or self._legacy_key in configured
+
+    @property
+    def available(self) -> bool:
+        """Respect both the coordinator and the host's entity configuration."""
+        return self.entity_configured and super().available
+
+    @property
+    def name(self) -> str | None:
+        """Use the configured host name with Home Assistant's registry overrides."""
+        return self._legacy_name or super().name
+
+    def _update_legacy_name(self) -> None:
+        if self._legacy_key is None or not self.coordinator.data.host_online:
+            return
+        configured = self.coordinator.data.legacy_entities
+        if configured is None:
+            self._legacy_name = None
+        elif self._legacy_key in configured:
+            self._legacy_name = configured[self._legacy_key]
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._update_legacy_name()
+        super()._handle_coordinator_update()
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -80,11 +115,14 @@ def room_available(coordinator: KaraBoothCoordinator) -> bool:
     )
 
 
-async def async_change_room(entry: KaraBoothConfigEntry, *, start: bool) -> None:
+async def async_change_room(
+    entry: KaraBoothConfigEntry, *, start: bool, entity_id: str = "live_queue"
+) -> None:
     """Request explicit start or stop and refresh the observed host state."""
     coordinator = entry.runtime_data
     async with coordinator.room_action_lock:
-        if not room_available(coordinator):
+        configured = coordinator.data.legacy_entities
+        if not room_available(coordinator) or (configured is not None and entity_id not in configured):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="room_control_unavailable"
             )

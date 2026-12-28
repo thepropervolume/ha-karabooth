@@ -6,8 +6,10 @@ from typing import TYPE_CHECKING
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
+from homeassistant.exceptions import HomeAssistantError
 
 from .entity import KaraBoothEntity, async_change_room, room_available
+from .host_entity import async_add_host_entities
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -29,6 +31,7 @@ async def async_setup_entry(
             KaraBoothRoomButton(entry, start=False),
         ]
     )
+    async_add_host_entities(entry, "button", async_add_entities)
 
 
 class KaraBoothRefreshButton(KaraBoothEntity, ButtonEntity):
@@ -43,10 +46,14 @@ class KaraBoothRefreshButton(KaraBoothEntity, ButtonEntity):
     @property
     def available(self) -> bool:
         """Allow an operator to retry while sensors are unavailable."""
-        return True
+        return self.entity_configured
 
     async def async_press(self) -> None:
-        """Request a coordinator update."""
+        """Request a coordinator update when Refresh is configured."""
+        if not self.entity_configured:
+            raise HomeAssistantError(
+                "Refresh is disabled in KaraBooth's Home Assistant settings."
+            )
         await self.coordinator.async_request_refresh()
 
 
@@ -55,14 +62,17 @@ class KaraBoothRoomButton(KaraBoothEntity, ButtonEntity):
 
     def __init__(self, entry: KaraBoothConfigEntry, *, start: bool) -> None:
         """Set the desired end state and the corresponding identity."""
-        super().__init__(entry, "start_live_queue" if start else "stop_live_queue")
+        self._room_entity_id = "start_live_queue" if start else "stop_live_queue"
+        super().__init__(entry, self._room_entity_id)
         self._start = start
 
     @property
     def available(self) -> bool:
         """Require a reachable host with Live Queue support."""
-        return room_available(self.coordinator)
+        return self.entity_configured and room_available(self.coordinator)
 
     async def async_press(self) -> None:
         """Request the configured room action."""
-        await async_change_room(self._entry, start=self._start)
+        await async_change_room(
+            self._entry, start=self._start, entity_id=self._room_entity_id
+        )

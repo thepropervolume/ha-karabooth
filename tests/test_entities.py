@@ -10,17 +10,22 @@ from unittest.mock import AsyncMock, call, patch
 import pytest
 from homeassistant.components.camera import async_get_image
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.karabooth.api import (
+    KaraBoothBumper,
     KaraBoothClient,
     KaraBoothPlayback,
     KaraBoothQueue,
     KaraBoothRoom,
     KaraBoothStatus,
+)
+from custom_components.karabooth.button import (
+    KaraBoothRefreshButton,
+    KaraBoothRoomButton,
 )
 from custom_components.karabooth.const import (
     CONF_ENDPOINT,
@@ -29,6 +34,10 @@ from custom_components.karabooth.const import (
     CONF_SHOW_MEDIA_DETAILS,
     CONF_TOKEN,
     DOMAIN,
+)
+from custom_components.karabooth.switch import (
+    KaraBoothBumperSwitch,
+    KaraBoothLiveQueueSwitch,
 )
 
 if TYPE_CHECKING:
@@ -306,3 +315,97 @@ async def test_cameras_keep_qr_local_and_fetch_configured_screen(
     await entry.runtime_data.async_refresh()
     assert _state(hass, qr_id) == STATE_UNAVAILABLE
     assert _state(hass, screen_id) == STATE_UNAVAILABLE
+
+
+async def test_native_entity_names_follow_host_without_changing_identity(
+    hass: HomeAssistant, setup_booth
+) -> None:
+    """Apply desktop names while keeping native IDs, device and HA overrides."""
+    client, entry, status = setup_booth
+    registry = er.async_get(hass)
+    entities = {
+        key: _entity_id(hass, domain, key)
+        for domain, key in (
+            ("switch", "live_queue"),
+            ("media_player", "playback"),
+            ("sensor", "queued_requests"),
+            ("binary_sensor", "host_online"),
+            ("text", "room_code"),
+        )
+    }
+    native_names = {
+        "live_queue": "Song requests",
+        "playback": "Stage playback",
+        "queued_requests": "Songs waiting",
+        "host_online": "Show computer online",
+    }
+    updated = replace(status, legacy_entities=native_names)
+    client.async_get_status.return_value = updated
+    await entry.runtime_data.async_refresh()
+    for key, name in native_names.items():
+        assert registry.async_get(entities[key]).original_name == name
+    assert _state(hass, entities["live_queue"]) == STATE_OFF
+    assert _state(hass, entities["playback"]) == "paused"
+    assert _state(hass, entities["queued_requests"]) == "3"
+    assert _state(hass, entities["host_online"]) == STATE_ON
+    assert _state(hass, entities["room_code"]) == ""
+
+    playback_id = entities["playback"]
+    registry.async_update_entity(playback_id, name="Living room stage")
+    client.async_get_status.return_value = replace(
+        updated, legacy_entities={**native_names, "playback": "Main stage playback"}
+    )
+    await entry.runtime_data.async_refresh()
+    assert _entity_id(hass, "media_player", "playback") == playback_id
+    media_player = registry.async_get(playback_id)
+    assert media_player.original_name == "Main stage playback"
+    assert media_player.name == "Living room stage"
+
+    client.async_get_status.return_value = status
+    await entry.runtime_data.async_refresh()
+    assert registry.async_get(entities["live_queue"]).original_name == "Live Queue"
+    assert _state(hass, entities["queued_requests"]) == "3"
+
+
+async def test_native_controls_honor_explicit_host_disables(
+    hass: HomeAssistant, setup_booth
+) -> None:
+    """A partial host map disables omitted actions and leaves local options usable."""
+    client, entry, status = setup_booth
+    client.async_get_status.return_value = replace(
+        status,
+        legacy_entities={"stop_live_queue": "Close show requests"},
+        bumper=KaraBoothBumper("playing", True, True),
+    )
+    await entry.runtime_data.async_refresh()
+
+    for platform, key in (
+        ("switch", "live_queue"),
+        ("button", "start_live_queue"),
+        ("button", "refresh"),
+        ("media_player", "playback"),
+        ("sensor", "queued_requests"),
+    ):
+        assert _state(hass, _entity_id(hass, platform, key)) == STATE_UNAVAILABLE
+
+    with pytest.raises(HomeAssistantError):
+        await KaraBoothLiveQueueSwitch(entry).async_turn_on()
+    with pytest.raises(HomeAssistantError):
+        await KaraBoothRoomButton(entry, start=True).async_press()
+    with pytest.raises(HomeAssistantError):
+        await KaraBoothRefreshButton(entry).async_press()
+    with pytest.raises(HomeAssistantError):
+        await KaraBoothBumperSwitch(entry).async_turn_off()
+
+    client.async_set_room.assert_not_awaited()
+    client.async_set_bumper.assert_not_awaited()
+    assert _state(hass, _entity_id(hass, "text", "room_code")) == ""
+    assert _state(hass, _entity_id(hass, "text", "qr_destination")) == ""
+
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": _entity_id(hass, "button", "stop_live_queue")},
+        blocking=True,
+    )
+    client.async_set_room.assert_awaited_once_with("stop")

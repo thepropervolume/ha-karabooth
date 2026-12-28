@@ -8,11 +8,18 @@ from uuid import UUID
 
 import pytest
 from homeassistant.components import mqtt
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from pytest_homeassistant.common import async_fire_mqtt_message
+from pytest_homeassistant.common import MockConfigEntry, async_fire_mqtt_message
 
 from custom_components.karabooth.api import KaraBoothActionError
+from custom_components.karabooth.const import (
+    CONF_CONTROL_KEY,
+    CONF_TRANSPORT,
+    DOMAIN,
+    TRANSPORT_MQTT,
+)
 from custom_components.karabooth.mqtt_transport import KaraBoothMqttClient
 
 DEVICE = "0df0bafc-92ee-4f54-82ed-cdb628370bbd"
@@ -35,7 +42,14 @@ async def mqtt_broker(hass: HomeAssistant, mqtt_mock):
 
 
 def wire_status(
-    published_at: float, *, desktop_online: bool = True, control_key_required: bool = False
+    published_at: float,
+    *,
+    desktop_online: bool = True,
+    control_key_required: bool = False,
+    bumper: dict | None = None,
+    host_control: bool | None = None,
+    entities: list[dict] | None = None,
+    legacy_entities: dict[str, str] | None = None,
 ) -> str:
     """Publish only the explicit bridge projection."""
     return json.dumps(
@@ -59,6 +73,10 @@ def wire_status(
             "screen_configured": True,
             "control_key_required": control_key_required,
             "published_at": published_at,
+            **({"bumper": bumper} if bumper is not None else {}),
+            **({"host_control": host_control} if host_control is not None else {}),
+            **({"entities": entities} if entities is not None else {}),
+            **({"legacy_entities": legacy_entities} if legacy_entities is not None else {}),
         }
     )
 
@@ -207,3 +225,233 @@ async def test_native_mqtt_requires_key_and_verifies_signed_replies(
         controller.async_close()
         if task and not task.done():
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_bumper_switch_follows_playback_and_requires_signed_command_receipts(
+    hass: HomeAssistant, mqtt_broker, enable_custom_integrations: None
+) -> None:
+    """Exercise the MQTT switch through Home Assistant's real entity services."""
+    key = "k" * 43
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_TRANSPORT: TRANSPORT_MQTT},
+        options={CONF_CONTROL_KEY: key},
+        unique_id=DEVICE,
+        title="KaraBooth",
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    switch_ids = hass.states.async_entity_ids("switch")
+    entity_id = next(item for item in switch_ids if item.endswith("_bumper_music"))
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+
+    def present(state: str, *, allowed: bool = True, can_start: bool = True):
+        async_fire_mqtt_message(
+            hass,
+            TOPIC + "status",
+            wire_status(time(), control_key_required=True, bumper={
+                "state": state,
+                "available": allowed,
+                "can_start": can_start,
+            }),
+            1,
+        )
+
+    async_fire_mqtt_message(hass, TOPIC + "availability", "online", 1)
+    present("stopped")
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == STATE_OFF
+
+    task = None
+    try:
+        for action, before, after in [
+            ("on", STATE_OFF, "playing"),
+            ("off", STATE_ON, "stopped"),
+        ]:
+            mqtt_broker.async_publish.reset_mock()
+            task = asyncio.create_task(
+                hass.services.async_call(
+                    "switch", f"turn_{action}", {"entity_id": entity_id}, blocking=True
+                )
+            )
+            async with asyncio.timeout(2):
+                while not mqtt_broker.async_publish.called:
+                    if task.done():
+                        await task
+                    await asyncio.sleep(0)
+            topic, body, qos, retain = mqtt_broker.async_publish.call_args.args
+            command = json.loads(body)
+            request_id = command["request_id"]
+            assert (topic, qos, retain) == (TOPIC + "bumper/command", 1, False)
+            assert command["action"] == action
+            expected = json.dumps(
+                [DEVICE, request_id, command["sent_at"], "bumper", action], separators=(",", ":")
+            ).encode()
+            assert command["signature"] == hmac.digest(key.encode(), expected, "sha256").hex()
+            signed_receipt = json.dumps([DEVICE, request_id, "bumper", None], separators=(",", ":")).encode()
+            receipt = json.dumps({
+                "request_id": request_id,
+                "accepted": True,
+                "signature": hmac.digest(key.encode(), signed_receipt, "sha256").hex(),
+            })
+            async_fire_mqtt_message(hass, TOPIC + "bumper/reply", receipt, 1, True)
+            async_fire_mqtt_message(hass, TOPIC + "room/reply", receipt, 1)
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert hass.states.get(entity_id).state == before
+            async_fire_mqtt_message(hass, TOPIC + "bumper/reply", receipt, 1)
+            await task
+            assert hass.states.get(entity_id).state == before
+            present(after, can_start=after == "stopped")
+            await hass.async_block_till_done()
+            assert hass.states.get(entity_id).state == action
+
+        present("playing", allowed=False)
+        await hass.async_block_till_done()
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "value", "invalid"), [
+        ({"id": "play_pause", "name": "Play or Pause", "type": "button"}, "press", "on"),
+        ({"id": "show_banner", "name": "Show Banner", "type": "switch", "value": False},
+         "true", "True"),
+        ({"id": "playback_level", "name": "Playback Level", "type": "number",
+          "value": 0, "min": -10, "max": 10, "step": 5}, "-5", "-05"),
+        ({"id": "appearance", "name": "Appearance", "type": "select",
+          "value": "day", "options": ["system", "day", "night"]}, "night", "Night"),
+    ],
+)
+async def test_host_command_requires_current_descriptor_and_signed_host_receipt(
+    hass: HomeAssistant, mqtt_broker, descriptor: dict, value: str, invalid: str
+) -> None:
+    """Send the canonical value and accept only the matching signed host reply."""
+    key = "k" * 43
+    client = KaraBoothMqttClient(hass, DEVICE, control_key=key)
+    await client.async_start()
+    await hass.async_block_till_done()
+    async_fire_mqtt_message(hass, TOPIC + "availability", "online", 1)
+    async_fire_mqtt_message(
+        hass,
+        TOPIC + "status",
+        wire_status(time(), host_control=True, entities=[descriptor]),
+        1,
+    )
+    task = None
+    try:
+        with pytest.raises(KaraBoothActionError):
+            await client.async_set_host(descriptor["id"], invalid)
+        with pytest.raises(KaraBoothActionError):
+            await client.async_set_host("absent_control", value)
+        mqtt_broker.async_publish.assert_not_called()
+
+        task = asyncio.create_task(client.async_set_host(descriptor["id"], value))
+        await hass.async_block_till_done()
+        topic, body, qos, retain = mqtt_broker.async_publish.call_args.args
+        assert (topic, qos, retain) == (TOPIC + "host/command", 1, False)
+        command = json.loads(body)
+        assert set(command) == {"request_id", "sent_at", "action", "value", "signature"}
+        assert (command["action"], command["value"]) == (descriptor["id"], value)
+        request_id = command["request_id"]
+        sent_at = command["sent_at"]
+        assert UUID(request_id).version == 4
+        assert type(sent_at) is int
+        expected = json.dumps(
+            [DEVICE, request_id, sent_at, "host", descriptor["id"], value],
+            separators=(",", ":"),
+        ).encode("ascii")
+        assert command["signature"] == hmac.digest(key.encode(), expected, "sha256").hex()
+
+        def receipt(kind: str, *, accepted: bool = True, error: str | None = None) -> str:
+            fields = json.dumps(
+                [DEVICE, request_id, kind, error], separators=(",", ":")
+            ).encode("ascii")
+            payload = {"request_id": request_id, "accepted": accepted}
+            if error is not None:
+                payload["error"] = error
+            payload["signature"] = hmac.digest(key.encode(), fields, "sha256").hex()
+            return json.dumps(payload)
+
+        async_fire_mqtt_message(hass, TOPIC + "host/reply", receipt("bumper"), 1)
+        async_fire_mqtt_message(hass, TOPIC + "bumper/reply", receipt("host"), 1)
+        async_fire_mqtt_message(hass, TOPIC + "host/reply", receipt("host"), 1, True)
+        async_fire_mqtt_message(
+            hass, TOPIC + "host/reply", receipt("host", error="unavailable"), 1
+        )
+        await hass.async_block_till_done()
+        assert not task.done()
+        async_fire_mqtt_message(hass, TOPIC + "host/reply", receipt("host"), 1)
+        await task
+
+        async_fire_mqtt_message(
+            hass, TOPIC + "status", wire_status(time(), host_control=True, entities=[]), 1
+        )
+        with pytest.raises(KaraBoothActionError):
+            await client.async_set_host(descriptor["id"], value)
+        assert mqtt_broker.async_publish.call_count == 1
+    finally:
+        client.async_close()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_host_permission_absence_and_legacy_bumper_group(
+    hass: HomeAssistant, mqtt_broker
+) -> None:
+    """Withhold host mutations without both permissions and preserve YAML during outages."""
+    reader = KaraBoothMqttClient(hass, DEVICE)
+    controller = KaraBoothMqttClient(hass, DEVICE, control_key="k" * 43)
+    await reader.async_start()
+    await controller.async_start()
+    await hass.async_block_till_done()
+    async_fire_mqtt_message(hass, TOPIC + "availability", "online", 1)
+    descriptor = {"id": "play_pause", "name": "Play or Pause", "type": "button"}
+    bumper = {"state": "stopped", "available": True, "can_start": True}
+    try:
+        async_fire_mqtt_message(hass, TOPIC + "status", wire_status(time(), bumper=bumper), 1)
+        with pytest.raises(KaraBoothActionError):
+            await controller.async_set_host("play_pause", "press")
+        assert (await controller.async_get_status()).bumper.available
+        async_fire_mqtt_message(
+            hass,
+            TOPIC + "status",
+            wire_status(time(), bumper=bumper, host_control=False, entities=[descriptor]),
+            1,
+        )
+        with pytest.raises(KaraBoothActionError):
+            await controller.async_set_host("play_pause", "press")
+        legacy = {"start_live_queue": "Open Show Room"}
+        async_fire_mqtt_message(
+            hass,
+            TOPIC + "status",
+            wire_status(time(), bumper=bumper, host_control=True, entities=[descriptor],
+                        legacy_entities=legacy),
+            1,
+        )
+        assert not (await reader.async_get_status()).host_control
+        with pytest.raises(KaraBoothActionError):
+            await reader.async_set_host("play_pause", "press")
+        status = await controller.async_get_status()
+        assert status.host_control
+        assert status.room.available
+        assert not status.bumper.available
+        with pytest.raises(KaraBoothActionError):
+            await controller.async_set_bumper("on")
+        async_fire_mqtt_message(hass, TOPIC + "availability", "offline", 1)
+        offline = await controller.async_get_status()
+        assert not offline.host_online
+        assert not offline.host_control
+        assert not offline.entities
+        assert offline.legacy_entities == legacy
+        with pytest.raises(KaraBoothActionError):
+            await controller.async_set_host("play_pause", "press")
+        mqtt_broker.async_publish.assert_not_called()
+    finally:
+        reader.async_close()
+        controller.async_close()

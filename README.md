@@ -11,7 +11,17 @@ KaraBooth appears in **Settings → Devices & services** as its own integration,
 
 If KaraBooth has **Preferences → Home Assistant**, enable MQTT there and connect KaraBooth to the broker configured in Home Assistant's built-in MQTT integration. Keep MQTT discovery enabled in Home Assistant. Open **Settings → Devices & services → Discovered**, select the entry named for your KaraBooth installation, and confirm. MQTT setup uses the broker connection, so leave the Bridge URL and Bridge token blank. If you installed the KaraBooth extension while Home Assistant's MQTT integration was already running, reload MQTT to register KaraBooth's discovery topic.
 
-To enable Live Queue control, enable it in KaraBooth's Home Assistant preferences and copy the installation's control key. Enter it when confirming discovery or under the KaraBooth integration's **Configure** options. Leave the key blank to pair for monitoring. The desktop control key authenticates commands over MQTT. The separate Bridge URL and Bridge token are for the companion's HTTPS API and optional Singer Screen camera.
+To enable controls, open **Preferences → Integrations → Home Assistant** in KaraBooth. Turn on the permissions you want to grant for Live Queue, Bumper Music, or additional host controls. Save and copy the installation's control key. Enter it when confirming discovery or under the KaraBooth integration's **Configure** options. Leave the key blank to pair for monitoring. The desktop control key authenticates commands over MQTT. The separate Bridge URL and Bridge token are for the companion's HTTPS API and optional Singer Screen camera.
+
+### Controls and sensors on the KaraBooth device
+
+On the KaraBooth device in Home Assistant, **Bumper Music** turns the selected bumper track on or off and reflects confirmed playback. Start it between songs. The switch requires the native desktop MQTT connection and a version of this integration with Bumper Music support. It leaves the scheduled bumper preferences in place. If your MQTT broker uses per-device ACLs, grant KaraBooth read access to `bumper/command` and write access to `bumper/reply`, and grant Home Assistant the reverse. Scope both topics to the device prefix `karabooth/v1/<device-id>/`. Commands and replies are signed and sent without retention.
+
+On a desktop build with **Advanced Options…**, use that button to open `home-assistant.yaml` in your editor. The file controls the names and visibility of KaraBooth entities. Enabled controls and sensors appear on the existing Home Assistant device. A previously paired entity keeps its automation ID when its name changes. An entity you disable in KaraBooth becomes unavailable and returns to the same ID when enabled again.
+
+**Allow Home Assistant to use additional host controls** grants separate access to the enabled buttons, switches, number fields, and selectors the host reports. For example, a host can expose playback, show volume, or automatic advance. These actions require the same saved control key. Read-only sensors remain available without the key. Older MQTT hosts and the HTTPS companion continue to expose their existing features.
+
+For per-device broker rules, allow the desktop to read `host/command` and write `host/reply` under `karabooth/v1/<device-id>/`. Home Assistant writes the command and reads the reply. Keep both machines' clocks synchronized for signed commands.
 
 ## Run the bridge on the KaraBooth computer
 
