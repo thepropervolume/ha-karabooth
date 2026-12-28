@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
@@ -11,6 +11,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import KaraBoothAuthError, KaraBoothError, KaraBoothStatus, KaraBoothTransport
 from .const import DOMAIN, NAME, UPDATE_INTERVAL
+from .entity_descriptor import KaraBoothHostEntity
 
 if TYPE_CHECKING:
     from . import KaraBoothConfigEntry
@@ -42,6 +43,17 @@ class KaraBoothCoordinator(DataUpdateCoordinator[KaraBoothStatus]):
         self.client = client
         self._request_status = request_status
         self.room_action_lock = asyncio.Lock()
+        self._host_descriptor_source: tuple[KaraBoothHostEntity, ...] | None = None
+        self._host_entities: dict[str, KaraBoothHostEntity] = {}
+
+    @property
+    def host_entities(self) -> Mapping[str, KaraBoothHostEntity]:
+        """Index the current descriptors once per push snapshot."""
+        descriptors = self.data.entities
+        if descriptors is not self._host_descriptor_source:
+            self._host_descriptor_source = descriptors
+            self._host_entities = {entity.id: entity for entity in descriptors or ()}
+        return self._host_entities
 
     async def _async_update_data(self) -> KaraBoothStatus:
         try:

@@ -164,6 +164,9 @@
   "exceptions": {
     "bumper_control_unavailable": {"message": "Bumper Music control is unavailable. Check that KaraBooth is running, a bumper track is selected, and Bumper Music control is enabled in KaraBooth's Home Assistant settings."},
     "bumper_action_failed": {"message": "KaraBooth could not change Bumper Music playback. Try again between songs."},
+    "host_control_unavailable": {"message": "This KaraBooth control is unavailable. Check the host's Home Assistant settings and control key."},
+    "host_control_value_invalid": {"message": "Choose a value supported by this KaraBooth control."},
+    "host_action_failed": {"message": "KaraBooth could not confirm the action. Check the host before trying again."},
     "invalid_token": {"message": "The KaraBooth bridge rejected its token."},
     "update_failed": {"message": "Could not refresh the KaraBooth bridge."},
     "bridge_identity_changed": {"message": "The bridge identity changed. Check the URL or restore the bridge's previous device ID."},

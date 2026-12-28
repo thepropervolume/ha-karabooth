@@ -36,7 +36,7 @@ _PAIR_TIMEOUT = 15.0
 _COMMAND_TIMEOUT = 12.0
 _REQUEST_TIMEOUT = 4.0
 
-type CommandKind = Literal["room", "bumper"]
+type CommandKind = Literal["room", "bumper", "host"]
 
 
 class KaraBoothMqttNotConfigured(KaraBoothConnectionError):
@@ -112,7 +112,9 @@ class KaraBoothMqttClient:
                 ("room/reply", self._async_reply),
             ]
             if self._control_key is not None:
-                subscriptions.append(("bumper/reply", self._async_reply))
+                subscriptions.extend(
+                    (("bumper/reply", self._async_reply), ("host/reply", self._async_reply))
+                )
             for suffix, handler in subscriptions:
                 self._unsubs.append(
                     await mqtt.async_subscribe(
@@ -208,10 +210,22 @@ class KaraBoothMqttClient:
             and snapshot.room is not None
         ):
             snapshot = replace(snapshot, room=replace(snapshot.room, available=False))
-        if self._control_key is None and snapshot.bumper is not None:
+        if snapshot.bumper is not None and (
+            self._control_key is None
+            or (
+                snapshot.legacy_entities is not None
+                and "bumper_music" not in snapshot.legacy_entities
+            )
+        ):
             snapshot = replace(
                 snapshot, bumper=replace(snapshot.bumper, available=False, can_start=False)
             )
+        if self._control_key is None and snapshot.host_control:
+            snapshot = replace(snapshot, host_control=False)
+        if snapshot.host_online or snapshot.legacy_entities is not None:
+            self._offline = replace(self._offline, legacy_entities=snapshot.legacy_entities)
+        else:
+            snapshot = replace(snapshot, legacy_entities=self._offline.legacy_entities)
         self._latest = snapshot
         self._published_at = published_at
         if self._deadline is not None:
@@ -240,7 +254,7 @@ class KaraBoothMqttClient:
         if signing_key is not None:
             error = value.get("error")
             signature = value.get("signature")
-            receipt_fields = (kind, error) if kind == "bumper" else (error,)
+            receipt_fields = (error,) if kind == "room" else (kind, error)
             if (
                 (error is not None and not isinstance(error, str))
                 or accepted != (error is None)
@@ -360,15 +374,35 @@ class KaraBoothMqttClient:
             raise KaraBoothActionError("The MQTT Bumper Music control is unavailable")
         await self._async_command("bumper", action, self._control_key)
 
+    async def async_set_host(self, entity_id: str, value: str) -> None:
+        """Send a signed command for a currently advertised host control."""
+        status = self._current()
+        key = self._control_key
+        if (
+            not self._connected
+            or not status.host_online
+            or not status.host_control
+            or key is None
+        ):
+            raise KaraBoothActionError("MQTT host controls are unavailable")
+        entity = next(
+            (entity for entity in status.entities or () if entity.id == entity_id),
+            None,
+        )
+        if entity is None or not isinstance(value, str) or not entity.accepts_command(value):
+            raise KaraBoothActionError("The MQTT host control or value is unavailable")
+        await self._async_command("host", entity_id, key, value=value)
+
     async def _async_command(
         self,
         kind: CommandKind,
-        action: RoomAction | BumperAction,
+        action: str,
         signing_key: str | None,
         *,
         slug: str | None = None,
+        value: str | None = None,
     ) -> None:
-        name = "Bumper Music" if kind == "bumper" else "Live Queue"
+        name = {"room": "Live Queue", "bumper": "Bumper Music", "host": "host"}[kind]
         if self._pending is not None:
             raise KaraBoothActionError(f"The MQTT {name} control is busy")
         request_id = str(uuid4())
@@ -379,10 +413,17 @@ class KaraBoothMqttClient:
             payload = {"request_id": request_id, "sent_at": sent_at, "action": action}
             if slug is not None:
                 payload["slug"] = slug
+            if value is not None:
+                payload["value"] = value
             if signing_key is not None:
                 signed_at = int(sent_at)
                 payload["sent_at"] = signed_at
-                action_fields = (kind, action) if kind == "bumper" else (action, slug)
+                if kind == "room":
+                    action_fields = (action, slug)
+                elif kind == "bumper":
+                    action_fields = (kind, action)
+                else:
+                    action_fields = (kind, action, value)
                 payload["signature"] = _signature(
                     signing_key, self._device_id, request_id, signed_at, *action_fields
                 )

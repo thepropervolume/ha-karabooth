@@ -9,13 +9,13 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .api import BumperAction, KaraBoothError
 from .const import CONF_TRANSPORT, DOMAIN, TRANSPORT_MQTT
-
 from .entity import (
     ACTIVE_ROOM_STATES,
     KaraBoothEntity,
     async_change_room,
     room_available,
 )
+from .host_entity import async_add_host_entities
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -34,6 +34,7 @@ async def async_setup_entry(
     if entry.data.get(CONF_TRANSPORT) == TRANSPORT_MQTT:
         switches.append(KaraBoothBumperSwitch(entry))
     async_add_entities(switches)
+    async_add_host_entities(entry, "switch", async_add_entities)
 
 
 class KaraBoothLiveQueueSwitch(KaraBoothEntity, SwitchEntity):
@@ -46,7 +47,7 @@ class KaraBoothLiveQueueSwitch(KaraBoothEntity, SwitchEntity):
     @property
     def available(self) -> bool:
         """Require a reachable host with Live Queue support."""
-        return room_available(self.coordinator)
+        return self.entity_configured and room_available(self.coordinator)
 
     @property
     def is_on(self) -> bool:

@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol, cast
 from urllib.parse import urlsplit
@@ -9,6 +10,12 @@ from uuid import UUID
 
 from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout
 from yarl import URL
+
+from .entity_descriptor import (
+    KaraBoothHostEntity,
+    parse_host_entities,
+    parse_legacy_entities,
+)
 
 type PlaybackState = Literal["playing", "paused", "idle"]
 type RoomState = Literal[
@@ -122,6 +129,9 @@ class KaraBoothStatus:
     device_name: str | None = None
     control_key_required: bool = False
     bumper: KaraBoothBumper | None = None
+    entities: tuple[KaraBoothHostEntity, ...] | None = None
+    legacy_entities: Mapping[str, str] | None = None
+    host_control: bool = False
 
 
 class KaraBoothTransport(Protocol):
@@ -135,6 +145,9 @@ class KaraBoothTransport(Protocol):
 
     async def async_set_bumper(self, action: BumperAction) -> None:
         """Request explicit bumper playback on or off."""
+
+    async def async_set_host(self, entity_id: str, value: str) -> None:
+        """Request an explicitly enabled MQTT host action."""
 
     async def async_get_screen(self) -> bytes | None:
         """Return a Singer Screen image when set up."""
@@ -262,7 +275,7 @@ def _parse_room(value: object) -> KaraBoothRoom:
     )
 
 
-def parse_status(value: object) -> KaraBoothStatus:
+def parse_status(value: object, *, allow_host_entities: bool = True) -> KaraBoothStatus:
     """Validate a revision-1 bridge status and project typed public entities."""
     status = _object(
         value,
@@ -330,6 +343,9 @@ def parse_status(value: object) -> KaraBoothStatus:
         _parse_device_name(status.get("deviceName")),
         _boolean(status.get("control_key_required", False)),
         bumper_state,
+        entities=parse_host_entities(status["entities"]) if allow_host_entities and "entities" in status else None,
+        legacy_entities=parse_legacy_entities(status["legacy_entities"]) if allow_host_entities and "legacy_entities" in status else None,
+        host_control=allow_host_entities and host_online and status.get("host_control") is True,
     )
 
 
@@ -421,7 +437,7 @@ class KaraBoothClient:
 
     async def async_get_status(self) -> KaraBoothStatus:
         """Read the bridge identity and current status."""
-        return parse_status(await self._request_json("/v1/status"))
+        return parse_status(await self._request_json("/v1/status"), allow_host_entities=False)
 
     async def async_set_room(self, action: RoomAction, slug: str | None = None) -> None:
         """Request Live Queue start or stop without replaying on failure."""
@@ -441,6 +457,10 @@ class KaraBoothClient:
     async def async_set_bumper(self, action: BumperAction) -> None:
         """Bumper playback requires the native MQTT transport."""
         raise KaraBoothActionError("Bumper Music requires native MQTT")
+
+    async def async_set_host(self, entity_id: str, value: str) -> None:
+        """Host actions require the native MQTT transport."""
+        raise KaraBoothActionError("Host controls require native MQTT")
 
     async def async_get_screen(self) -> bytes | None:
         """Read the optional singer-screen JPEG."""

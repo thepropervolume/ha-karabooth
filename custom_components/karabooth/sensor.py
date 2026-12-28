@@ -14,6 +14,7 @@ from homeassistant.components.sensor import (
 from homeassistant.const import EntityCategory
 
 from .entity import MAX_TEXT_LENGTH, KaraBoothEntity
+from .host_entity import async_add_host_entities
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -84,6 +85,7 @@ async def async_setup_entry(
 ) -> None:
     """Add all read-only sensors."""
     async_add_entities(KaraBoothSensor(entry, description) for description in SENSORS)
+    async_add_host_entities(entry, "sensor", async_add_entities)
 
 
 class KaraBoothSensor(KaraBoothEntity, SensorEntity):
